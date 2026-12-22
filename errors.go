@@ -7,8 +7,9 @@ var (
 	ErrFormat = errors.New("zed: invalid archive")
 	// ErrPassword reports that no password user accepts the password.
 	ErrPassword = errors.New("zed: wrong password")
-	// ErrUnsupported reports a feature this package does not implement (RSA
-	// users, unknown hash functions or encryption modes).
+	// ErrNoAccess reports that no recipient matches the supplied public key.
+	ErrNoAccess = errors.New("zed: no matching access")
+	// ErrUnsupported reports a feature this package does not implement.
 	ErrUnsupported = errors.New("zed: unsupported")
 	// ErrLimit reports a size, count or iteration number above a Limits field,
 	// refused before the work is done.

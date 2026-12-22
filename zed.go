@@ -1,11 +1,10 @@
-// Package zed reads Prim'X ZED! encrypted archives (.zed) opened with a
-// password.
+// Package zed reads and writes Prim'X ZED! encrypted archives (.zed).
 //
 // The format follows Sylvain Beucler's ".zed archive file format" (2017): an
 // MS-CFB container whose metadata stream holds an obfuscated access list
 // (_ctlfile) and the file list (_catalog), and one AES-CBC encrypted, zlib
-// compressed stream per file. Users who hold only an RSA key are not
-// supported: Open returns ErrUnsupported for them. Writing is out of scope.
+// compressed stream per file. Archives can be opened with a password or a
+// matching RSA key.
 //
 // The archive is untrusted input. Iteration counts, entry counts, metadata
 // size and decompressed file size are bounded by Limits and refused before the
@@ -16,6 +15,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rsa"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -125,11 +125,14 @@ type Entry struct {
 
 // User describes one entry of the access list.
 type User struct {
-	Login    string
-	Method   string // "password", "rsa", or "zaf"
-	Admin    bool
-	HashFunc int // pkcs12_hashfunc: 21 SHA-1, 22 SHA-256; password users only
-	Iter     int // pba_iter; password users only
+	Login     string
+	Method    string // "password", "rsa", or "zaf"
+	Admin     bool
+	HashFunc  int            // pkcs12_hashfunc: 21 SHA-1, 22 SHA-256; password users only
+	Iter      int            // pba_iter; password users only
+	PublicKey *rsa.PublicKey // RSA and ZAF users, when recognized
+	KeyFile   string         // ZAF file reference, when present
+	Recovery  bool           // ZAF recovery entry marker
 }
 
 // Info is what the obfuscated _ctlfile says about the archive. It needs no
@@ -182,16 +185,28 @@ var fileSize = func(f *os.File) (int64, error) { return f.Seek(0, io.SeekEnd) }
 
 // OpenFile opens the .zed archive at path.
 func OpenFile(path, password string, opts ...Option) (*Archive, error) {
+	return openFile(path, func(r io.ReaderAt, size int64) (*Archive, error) { return Open(r, size, password, opts...) })
+}
+
+func openSource(path string) (*os.File, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	size, err := fileSize(f)
 	if err != nil {
 		f.Close()
+		return nil, 0, err
+	}
+	return f, size, nil
+}
+
+func openFile(path string, open func(io.ReaderAt, int64) (*Archive, error)) (*Archive, error) {
+	f, size, err := openSource(path)
+	if err != nil {
 		return nil, err
 	}
-	a, err := Open(f, size, password, opts...)
+	a, err := open(f, size)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -202,44 +217,78 @@ func OpenFile(path, password string, opts ...Option) (*Archive, error) {
 
 // Open unlocks the archive held by r, which is size bytes long.
 func Open(r io.ReaderAt, size int64, password string, opts ...Option) (*Archive, error) {
+	return openArchive(r, size, archiveLimits(opts), func(g *control, lim Limits, _ metadataBlobs) ([]byte, error) {
+		return g.unlock(password, lim)
+	})
+}
+
+// InspectFile returns access and format metadata without unlocking the archive.
+func InspectFile(path string, opts ...Option) (Info, error) {
+	f, size, err := openSource(path)
+	if err != nil {
+		return Info{}, err
+	}
+	defer f.Close()
+	return Inspect(f, size, opts...)
+}
+
+// Inspect reads the archive control properties without opening the catalog.
+func Inspect(r io.ReaderAt, size int64, opts ...Option) (Info, error) {
+	_, g, _, err := readArchiveControl(r, size, archiveLimits(opts), false)
+	if err != nil {
+		return Info{}, err
+	}
+	return g.info, nil
+}
+
+func archiveLimits(opts []Option) Limits {
 	var lim Limits
 	for _, o := range opts {
 		o(&lim)
 	}
-	lim = lim.withDefaults()
+	return lim.withDefaults()
+}
+
+func readArchiveControl(r io.ReaderAt, size int64, lim Limits, needCatalog bool) (*cfb.File, *control, metadataBlobs, error) {
 	cf, err := cfb.Open(r, size)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrFormat, err)
+		return nil, nil, metadataBlobs{}, fmt.Errorf("%w: %w", ErrFormat, err)
 	}
 	e := cf.Lookup(metadataStream)
 	if e == nil {
-		return nil, fmt.Errorf("%w: no metadata stream: not a .zed archive", ErrFormat)
+		return nil, nil, metadataBlobs{}, fmt.Errorf("%w: no metadata stream: not a .zed archive", ErrFormat)
 	}
 	meta, err := cf.ReadAll(e, lim.MaxMetadata)
 	if err != nil {
 		if errors.Is(err, cfb.ErrLimit) {
-			return nil, fmt.Errorf("%w: %w", ErrLimit, err)
+			return nil, nil, metadataBlobs{}, fmt.Errorf("%w: %w", ErrLimit, err)
 		}
-		return nil, fmt.Errorf("%w: %w", ErrFormat, err)
+		return nil, nil, metadataBlobs{}, fmt.Errorf("%w: %w", ErrFormat, err)
 	}
-	ctlBlob, catBlob, err := blobs(meta)
+	blobs, err := readBlobs(meta, needCatalog)
+	if err != nil {
+		return nil, nil, metadataBlobs{}, err
+	}
+	g, err := parseControl(blobs.control, lim)
+	return cf, g, blobs, err
+}
+
+func openArchive(r io.ReaderAt, size int64, lim Limits, unlock func(*control, Limits, metadataBlobs) ([]byte, error)) (*Archive, error) {
+	cf, g, blobs, err := readArchiveControl(r, size, lim, true)
 	if err != nil {
 		return nil, err
 	}
-	g, err := parseControl(ctlBlob, lim)
-	if err != nil {
-		return nil, err
-	}
-	key, err := g.unlock(password, lim)
+	key, err := unlock(g, lim, blobs)
 	if err != nil {
 		return nil, err
 	}
 	dec, err := newDecryptor(key, g.iv, uint32(g.info.EncryptionMode))
+	clear(key)
 	if err != nil {
 		return nil, err
 	}
 	dec.perFile = g.info.Version == "0200"
-	entries, err := parseCatalog(catBlob, dec, lim)
+	entries, err := parseCatalog(blobs.catalog, dec, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -252,9 +301,11 @@ func Open(r io.ReaderAt, size int64, password string, opts ...Option) (*Archive,
 
 // control is the decoded _ctlfile.
 type control struct {
-	info  Info
-	iv    []byte
-	users []user
+	info     Info
+	iv       []byte
+	users    []user
+	rsaUsers []rsaAccess
+	sealKey  []byte
 }
 
 type user struct {
@@ -283,11 +334,16 @@ func parseControl(blob []byte, lim Limits) (*control, error) {
 		return nil, err
 	}
 	g := &control{info: Info{Version: ver}}
+	g.sealKey, _ = top.first(tagSealKey)
 	props, ok := top.first(tagFileProps)
 	if !ok {
 		return nil, fmt.Errorf("%w: _ctlfile has no archive properties", ErrFormat)
 	}
-	if err := g.globals(props); err != nil {
+	fields, err := parseTLV(props)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.globals(fields); err != nil {
 		return nil, err
 	}
 	if extra, ok := top.first(tagExtraProps); ok {
@@ -296,18 +352,15 @@ func parseControl(blob []byte, lim Limits) (*control, error) {
 		}
 	}
 	if acl, ok := top.first(tagAccessList); ok {
-		if err := g.access(acl, lim); err != nil {
+		if err := g.access(acl, lim, false); err != nil {
 			return nil, err
 		}
 	}
 	return g, nil
 }
 
-func (g *control) globals(b []byte) error {
-	t, err := parseTLV(b)
-	if err != nil {
-		return err
-	}
+func (g *control) globals(t tlvs) error {
+	var err error
 	if v, ok := t.first(tagArchivePath); ok {
 		if g.info.PathName, err = utf16le(v); err != nil {
 			return err
@@ -346,7 +399,7 @@ func (g *control) extra(b []byte) error {
 	return nil
 }
 
-func (g *control) access(b []byte, lim Limits) error {
+func (g *control) access(b []byte, lim Limits, keyFile bool) error {
 	t, err := parseTLV(b)
 	if err != nil {
 		return err
@@ -382,14 +435,21 @@ func (g *control) access(b []byte, lim Limits) error {
 				if err != nil {
 					return err
 				}
-				if name != "" {
-					u.Login = name
-				}
+				u.KeyFile = name
+			}
+			if flag, ok := ut.first(tagRecovery); ok {
+				u.Recovery = len(flag) == 1 && flag[0] == 1
 			}
 		}
 		_, u.Admin = ut.first(0x807e0100)
 		raw.files, _ = ut.first(tagFilesKeyCT)
 		if it.tag == tagPasswordUser {
+			if keyFile {
+				mode, present, err := ut.u32(tagWrapMode)
+				if err != nil || (present && mode != 102) {
+					return fmt.Errorf("%w: invalid ZAF password wrapping mode", ErrFormat)
+				}
+			}
 			var ok1, ok2, ok3 bool
 			raw.hash, ok1, err = ut.u32(tagHashFunc)
 			if err != nil {
@@ -411,6 +471,11 @@ func (g *control) access(b []byte, lim Limits) error {
 			}
 			u.HashFunc, u.Iter = int(raw.hash), int(raw.pbaIter)
 			g.users = append(g.users, raw)
+		} else {
+			u.PublicKey = accessPublicKey(it.tag, ut)
+			if u.PublicKey != nil {
+				g.rsaUsers = append(g.rsaUsers, rsaAccess{u.PublicKey, raw.files, ut})
+			}
 		}
 		g.info.Users = append(g.info.Users, u)
 	}
@@ -459,14 +524,19 @@ func (g *control) unlock(password string, lim Limits) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 		}
-		if subtle.ConstantTimeCompare(sum, u.pbaSum) != 1 {
+		match := subtle.ConstantTimeCompare(sum, u.pbaSum) == 1
+		clear(sum)
+		if !match {
 			continue
 		}
 		kek, iv, err := h.keyIV(password, u.pbeSalt, int(u.pbeIter), g.info.KeyBytes)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 		}
-		return unwrapKey(kek, iv, u.files)
+		key, err := unwrapKey(kek, iv, u.files)
+		clear(kek)
+		clear(iv)
+		return key, err
 	}
 	return nil, ErrPassword
 }
@@ -481,10 +551,12 @@ func unwrapKey(kek, iv, ct []byte) ([]byte, error) {
 	cipher.NewCBCDecrypter(b, iv).CryptBlocks(pt, ct)
 	pad := int(pt[len(pt)-1])
 	if pad < 1 || pad > aes.BlockSize || pad > len(pt) {
+		clear(pt)
 		return nil, fmt.Errorf("%w: files_key_ciphertext padding", ErrFormat)
 	}
 	for _, c := range pt[len(pt)-pad:] {
 		if int(c) != pad {
+			clear(pt)
 			return nil, fmt.Errorf("%w: files_key_ciphertext padding", ErrFormat)
 		}
 	}

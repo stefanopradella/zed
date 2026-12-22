@@ -23,6 +23,11 @@ const (
 	tagZAFUser        = 0x80630600
 	tagLogin          = 0x80710400
 	tagZAFName        = 0x807f0400
+	tagCertificate    = 0x807d0500
+	tagRSAPublicKey   = 0x00800500
+	tagRecovery       = 0x80810100
+	tagWrapMode       = 0x807c0200
+	tagSealKey        = 0x801c0600
 	tagFilesKeyCT     = 0x80740500
 	tagPBESalt        = 0x80760500
 	tagPBEIter        = 0x80770200

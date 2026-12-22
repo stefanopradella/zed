@@ -1,7 +1,7 @@
 # zed
 
-Pure-Go reader and writer for Prim'X ZED! encrypted archives (`.zed`), for
-users who hold a password.
+Pure-Go reader and writer for Prim'X ZED! encrypted archives (`.zed`).
+The reader supports password access and matching RSA recipient keys.
 
 ```go
 a, err := zed.OpenFile("archive.zed", password)
@@ -22,6 +22,12 @@ for _, e := range a.Entries() { // name, path, dir, size, times
 `Open(r io.ReaderAt, size int64, password string, opts ...Option)` takes any
 reader; `WithLimits` replaces the defaults below.
 
+Use `Inspect` or `InspectFile` to read archive properties and recipient
+metadata without unlocking the archive. Use `OpenWithKey` or `OpenFileWithKey`
+with a matching RSA `crypto.Decrypter`. `ReadZAF` reads a version 0100 ZAF
+access file, and its `Unlock` method opens the RSA private key with the ZAF
+password.
+
 ## What it reads
 
 * the MS-CFB container (through go-filesystems/cfb: v3 and v4 sectors, FAT,
@@ -34,14 +40,15 @@ reader; `WithLimits` replaces the defaults below.
   password in UTF-8 (43, written by ZED! Free 2026.3): PBA is the password
   check, PBE derives the key and IV that unwrap the archive key (AES-CBC,
   PKCS#7);
+* RSA certificate recipients and ZAF references, matched by RSA public key.
+  RSA opening uses RSAES-PKCS1-v1_5 and verifies the control and catalog
+  metadata HMACs when present;
 * AES-128/192/256 in the two end-of-stream modes, `STREAM` (103) and
   `CTS` (104, CBC-CS3), for file names and for the 512-byte chunks of file
   streams, whose IV is `AES-ECB(key, LE16(chunk) xor files_iv)`; then zlib.
 
-Out of scope, and said so: **RSA users** (the archive still opens with a
-password user; with none, `Open` returns `ErrUnsupported` naming the method),
-**modifying** an existing archive, reading the optional streams (watermark
-picture, seal), and the on-the-fly folder variant.
+Out of scope are **modifying** an existing archive, reading the optional
+watermark and global seal streams, and the on-the-fly folder variant.
 
 ## Writing (new archives): EXPERIMENTAL
 

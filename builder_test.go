@@ -31,6 +31,12 @@ type olepsOpts struct {
 	dictLast  bool
 	extraBlob bool // a third blob, like ZED's _seal
 	cpLast    bool // the code page property comes after the dictionary
+	seals     func(ctl, catalog []byte) []byte
+}
+
+func blobs(data []byte) (ctl, catalog []byte, err error) {
+	metadata, err := readBlobs(data, true)
+	return metadata.control, metadata.catalog, err
 }
 
 // bareCFB is a valid compound file that is not a .zed archive.
@@ -66,10 +72,14 @@ func oleps(ctl, catalog []byte, o olepsOpts) []byte {
 	}
 	var dict []byte
 	if !o.noDict {
+		sealName := "_seal"
+		if o.seals != nil {
+			sealName = "_seals"
+		}
 		names := []struct {
 			id   uint32
 			name string
-		}{{ctlID, nameCtlfile}, {catID, nameCatalog}, {6, "_seal"}}
+		}{{ctlID, nameCtlfile}, {catID, nameCatalog}, {6, sealName}}
 		dict = le.AppendUint32(nil, uint32(len(names)))
 		for _, n := range names {
 			var raw []byte
@@ -89,7 +99,9 @@ func oleps(ctl, catalog []byte, o olepsOpts) []byte {
 		props = append(props, prop{propDictionary, dict})
 	}
 	props = append(props, prop{ctlID, blob(ctl)}, prop{catID, blob(catalog)})
-	if o.extraBlob {
+	if o.seals != nil {
+		props = append(props, prop{6, blob(o.seals(ctl, catalog))})
+	} else if o.extraBlob {
 		props = append(props, prop{6, blob([]byte("seal"))})
 	}
 	if o.dictLast && dict != nil {

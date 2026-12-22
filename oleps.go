@@ -26,27 +26,34 @@ const (
 	idCatalog   = 4
 )
 
-// blobs returns the _ctlfile and _catalog VT_BLOB values.
-func blobs(b []byte) (ctl, cat []byte, err error) {
+type metadataBlobs struct {
+	control, catalog, seals []byte
+}
+
+// readBlobs finds the control and optional catalog and seal properties.
+func readBlobs(b []byte, needCatalog bool) (metadataBlobs, error) {
 	le := binary.LittleEndian
 	if len(b) < 28 || le.Uint16(b) != 0xFFFE {
-		return nil, nil, fmt.Errorf("%w: metadata is not a property set stream", ErrFormat)
+		return metadataBlobs{}, fmt.Errorf("%w: metadata is not a property set stream", ErrFormat)
 	}
 	nSets := le.Uint32(b[24:])
 	if nSets == 0 || nSets > 2 || uint64(len(b)) < 28+20*uint64(nSets) {
-		return nil, nil, fmt.Errorf("%w: %d property sets", ErrFormat, nSets)
+		return metadataBlobs{}, fmt.Errorf("%w: %d property sets", ErrFormat, nSets)
 	}
 	for s := uint32(0); s < nSets; s++ {
 		set, err := parseSet(b, le.Uint32(b[28+20*s+16:]))
 		if err != nil {
-			return nil, nil, err
+			return metadataBlobs{}, err
 		}
-		ctl, cat = set.blob(nameCtlfile, idCtlfile), set.blob(nameCatalog, idCatalog)
-		if ctl != nil && cat != nil {
-			return ctl, cat, nil
+		ctl := set.blob(nameCtlfile, idCtlfile)
+		if ctl != nil && !needCatalog {
+			return metadataBlobs{control: ctl}, nil
+		}
+		if cat := set.blob(nameCatalog, idCatalog); ctl != nil && cat != nil {
+			return metadataBlobs{ctl, cat, set.blobs[set.names["_seals"]]}, nil
 		}
 	}
-	return nil, nil, fmt.Errorf("%w: no _ctlfile and _catalog properties", ErrFormat)
+	return metadataBlobs{}, fmt.Errorf("%w: missing required archive properties", ErrFormat)
 }
 
 type propSet struct {

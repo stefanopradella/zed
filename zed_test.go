@@ -198,7 +198,7 @@ func TestUsers(t *testing.T) {
 		t.Fatalf("ZAF + password: %v", err)
 	}
 	if got := arch.Info().Users; len(got) != 4 ||
-		got[0] != (User{Login: "alice.zaf", Method: "zaf"}) ||
+		got[0] != (User{Login: "DOMAIN alice", Method: "zaf", KeyFile: "alice.zaf"}) ||
 		got[1] != (User{Login: "DOMAIN bob", Method: "zaf"}) ||
 		got[2] != (User{Login: "DOMAIN carol", Method: "zaf"}) {
 		t.Fatalf("zaf users %+v", got)

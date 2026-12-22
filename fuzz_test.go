@@ -2,8 +2,11 @@ package zed
 
 import (
 	"bytes"
+	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -110,7 +113,18 @@ func okErr(err error) bool {
 	return err == nil || errors.Is(err, ErrFormat) || errors.Is(err, ErrPassword) || errors.Is(err, ErrUnsupported) || errors.Is(err, ErrLimit)
 }
 
+func fuzzArchiveWithZAF(t testing.TB) tArchive {
+	a := fuzzArchive(t)
+	modulus := random(256, 218)
+	modulus[0] |= 0x80
+	modulus[len(modulus)-1] |= 1
+	publicKey := x509.MarshalPKCS1PublicKey(&rsa.PublicKey{N: new(big.Int).SetBytes(modulus), E: 65537})
+	a.extra = map[string][]byte{"acl": put(tagZAFUser, put(tagRSAPublicKey, publicKey), put(tagZAFName, u16("seed.zaf")))}
+	return a
+}
+
 func FuzzOpen(f *testing.F) {
+	f.Add(fuzzArchiveWithZAF(f).bytes(f))
 	seeds, _ := filepath.Glob("testdata/*.zed")
 	for _, p := range seeds {
 		if b, err := os.ReadFile(p); err == nil {
@@ -138,7 +152,7 @@ func FuzzOpen(f *testing.F) {
 }
 
 func FuzzControl(f *testing.F) {
-	a := fuzzArchive(f)
+	a := fuzzArchiveWithZAF(f)
 	f.Add(a.control(f))
 	f.Add(obfuscate("0100", make([]byte, 16), []byte{}))
 	f.Fuzz(func(t *testing.T, b []byte) {
