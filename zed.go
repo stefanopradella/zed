@@ -126,7 +126,7 @@ type Entry struct {
 // User describes one entry of the access list.
 type User struct {
 	Login    string
-	Method   string // "password" or "rsa"
+	Method   string // "password", "rsa", or "zaf"
 	Admin    bool
 	HashFunc int // pkcs12_hashfunc: 21 SHA-1, 22 SHA-256; password users only
 	Iter     int // pba_iter; password users only
@@ -352,7 +352,7 @@ func (g *control) access(b []byte, lim Limits) error {
 		return err
 	}
 	for _, it := range t {
-		if it.tag != tagPasswordUser && it.tag != tagRSAUser {
+		if it.tag != tagPasswordUser && it.tag != tagRSAUser && it.tag != tagZAFUser {
 			continue
 		}
 		if len(g.info.Users) >= lim.MaxUsers {
@@ -363,8 +363,11 @@ func (g *control) access(b []byte, lim Limits) error {
 			return err
 		}
 		u := User{Method: "rsa"}
-		if it.tag == tagPasswordUser {
+		switch it.tag {
+		case tagPasswordUser:
 			u.Method = "password"
+		case tagZAFUser:
+			u.Method = "zaf"
 		}
 		var raw user
 		if v, ok := ut.first(tagLogin); ok {
@@ -372,6 +375,17 @@ func (g *control) access(b []byte, lim Limits) error {
 				return err
 			}
 			u.Login = raw.login
+		}
+		if it.tag == tagZAFUser {
+			if v, ok := ut.first(tagZAFName); ok {
+				name, err := utf16le(v)
+				if err != nil {
+					return err
+				}
+				if name != "" {
+					u.Login = name
+				}
+			}
 		}
 		_, u.Admin = ut.first(0x807e0100)
 		raw.files, _ = ut.first(tagFilesKeyCT)

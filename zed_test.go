@@ -187,6 +187,33 @@ func TestUsers(t *testing.T) {
 	if _, err := open(t, a.bytes(t), "x"); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("RSA only: %v", err)
 	}
+	a.users = []tUser{
+		{login: "DOMAIN alice", zafName: "alice.zaf", zaf: true},
+		{login: "DOMAIN bob", zafName: "", zaf: true},
+		{login: "DOMAIN carol", zafName: "-", zaf: true},
+		{login: "pw", password: "ok", hash: 22, iter: 2},
+	}
+	arch, err := open(t, a.bytes(t), "ok")
+	if err != nil {
+		t.Fatalf("ZAF + password: %v", err)
+	}
+	if got := arch.Info().Users; len(got) != 4 ||
+		got[0] != (User{Login: "alice.zaf", Method: "zaf"}) ||
+		got[1] != (User{Login: "DOMAIN bob", Method: "zaf"}) ||
+		got[2] != (User{Login: "DOMAIN carol", Method: "zaf"}) {
+		t.Fatalf("zaf users %+v", got)
+	}
+	badZAF := defaultArchive()
+	badZAF.users = []tUser{{login: "DOMAIN alice", zafName: "alice.zaf", zaf: true}}
+	badZAF.edit = func(level string, tag uint32, val []byte) ([]byte, bool) {
+		if level == "user" && tag == tagZAFName {
+			return []byte{0x41}, true // odd-length UTF-16
+		}
+		return val, true
+	}
+	if _, err := open(t, badZAF.bytes(t), "x"); !errors.Is(err, ErrFormat) {
+		t.Fatalf("odd ZAF name: %v", err)
+	}
 	a.users = nil
 	if _, err := open(t, a.bytes(t), "x"); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("no users: %v", err)

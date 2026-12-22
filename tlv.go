@@ -20,7 +20,9 @@ const (
 	tagCreatedWith    = 0x00c00400
 	tagPasswordUser   = 0x80610600
 	tagRSAUser        = 0x80620600
+	tagZAFUser        = 0x80630600
 	tagLogin          = 0x80710400
+	tagZAFName        = 0x807f0400
 	tagFilesKeyCT     = 0x80740500
 	tagPBESalt        = 0x80760500
 	tagPBEIter        = 0x80770200

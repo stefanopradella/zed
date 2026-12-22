@@ -111,9 +111,11 @@ func oleps(ctl, catalog []byte, o olepsOpts) []byte {
 
 type tUser struct {
 	login, password string
+	zafName         string
 	hash            uint32 // 21 or 22
 	iter            uint32
 	rsa             bool
+	zaf             bool
 }
 
 type tNode struct {
@@ -181,6 +183,13 @@ func (a tArchive) userTLV(t testing.TB, u tUser, idx int) []byte {
 	t.Helper()
 	if u.rsa {
 		return a.box("acl", tagRSAUser, "user", a.p("user", tagLogin, u16(u.login)), a.p("user", tagFilesKeyCT, []byte("rsa ciphertext")), a.p("user", 0x807d0500, []byte("cert")))
+	}
+	if u.zaf {
+		items := [][]byte{a.p("user", tagLogin, u16(u.login)), a.p("user", tagFilesKeyCT, []byte("zaf ciphertext"))}
+		if u.zafName != "-" {
+			items = append(items, a.p("user", tagZAFName, u16(u.zafName)))
+		}
+		return a.box("acl", tagZAFUser, "user", items...)
 	}
 	h, err := hashFor(u.hash)
 	if err != nil {
